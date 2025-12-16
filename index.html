@@ -1,0 +1,298 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>UUIDv7 Validator & Decoder</title>
+  <style>
+    :root { color-scheme: light dark; }
+    body { font-family: system-ui, -apple-system, Segoe UI, Roboto, Arial, sans-serif; margin: 0; padding: 24px; }
+    .wrap { max-width: 920px; margin: 0 auto; }
+    h1 { margin: 0 0 10px; font-size: 1.4rem; }
+    p { margin: 0 0 16px; opacity: .85; }
+    textarea, input[type="text"] {
+      width: 100%;
+      box-sizing: border-box;
+      padding: 12px 14px;
+      font-size: 1rem;
+      border-radius: 12px;
+      border: 1px solid rgba(127,127,127,.35);
+      outline: none;
+    }
+    textarea { min-height: 70px; resize: vertical; }
+    .row { display: grid; gap: 12px; grid-template-columns: 1fr; }
+    .btns { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 10px; }
+    button {
+      padding: 10px 12px;
+      border-radius: 12px;
+      border: 1px solid rgba(127,127,127,.35);
+      cursor: pointer;
+      background: transparent;
+      font-weight: 600;
+    }
+    button:hover { filter: brightness(1.05); }
+    .card {
+      margin-top: 16px;
+      padding: 14px;
+      border-radius: 16px;
+      border: 1px solid rgba(127,127,127,.25);
+      background: rgba(127,127,127,.07);
+    }
+    .ok { color: #0a7a2f; }
+    .bad { color: #b00020; }
+    .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace; }
+    table { width: 100%; border-collapse: collapse; margin-top: 10px; }
+    td, th { text-align: left; padding: 8px 10px; border-bottom: 1px solid rgba(127,127,127,.2); vertical-align: top; }
+    th { opacity: .9; }
+    .hint { opacity: .75; font-size: .92rem; margin-top: 6px; }
+    .small { font-size: .92rem; opacity: .9; }
+    .pill {
+      display: inline-block; padding: 3px 10px; border-radius: 999px;
+      border: 1px solid rgba(127,127,127,.35); font-size: .86rem;
+    }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <h1>UUIDv7 Validator & Decoder</h1>
+    <p>Paste a UUID. This tool validates the format, checks it’s <span class="pill">UUID version 7</span>, verifies the <span class="pill">RFC 4122 variant</span>, and decodes the embedded millisecond timestamp.</p>
+
+    <div class="row">
+      <textarea id="uuidInput" class="mono" placeholder="e.g. 0192f5f5-6b9a-7c2e-8a1b-2f6a3f1c9d0e"></textarea>
+      <div class="btns">
+        <button id="decodeBtn">Validate & Decode</button>
+        <button id="clearBtn">Clear</button>
+        <button id="sampleBtn">Use sample UUIDv7</button>
+        <button id="copyBtn">Copy result</button>
+      </div>
+      <div id="status" class="card"></div>
+      <div id="result" class="card" style="display:none;"></div>
+    </div>
+
+    <p class="hint">
+      UUIDv7 layout (simplified): <span class="mono">timestamp_ms (48 bits)</span> + <span class="mono">version (4 bits = 7)</span> + random/counter bits, plus <span class="mono">variant (RFC 4122 = 10xx)</span>.
+    </p>
+  </div>
+
+  <script>
+    // --- Helpers ---
+    function padHex(n, width) {
+      let s = n.toString(16);
+      while (s.length < width) s = "0" + s;
+      return s;
+    }
+    function hexToBigInt(hex) {
+      return BigInt("0x" + hex);
+    }
+    function fmtDate(ms) {
+      const d = new Date(ms);
+      if (Number.isNaN(d.getTime())) return "(invalid date)";
+      return d.toISOString() + " (" + d.toString() + ")";
+    }
+    function setStatus(html) {
+      const el = document.getElementById("status");
+      el.innerHTML = html;
+    }
+    function showResult(html) {
+      const el = document.getElementById("result");
+      el.style.display = "block";
+      el.innerHTML = html;
+    }
+    function hideResult() {
+      const el = document.getElementById("result");
+      el.style.display = "none";
+      el.innerHTML = "";
+    }
+
+    // --- UUID validation and UUIDv7 decoding ---
+    // Canonical UUID: 8-4-4-4-12 hex (case-insensitive)
+    const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+    function normalizeUUID(u) {
+      return (u || "").trim().toLowerCase();
+    }
+
+    function decodeUUID7(uuid) {
+      // Returns { ok, errors[], fields? }
+      const errors = [];
+      const u = normalizeUUID(uuid);
+
+      if (!UUID_RE.test(u)) {
+        errors.push("Not a valid canonical UUID string (expected 8-4-4-4-12 hex with hyphens).");
+        return { ok: false, errors };
+      }
+
+      const parts = u.split("-");
+      const timeLow = parts[0];     // 32 bits
+      const timeMid = parts[1];     // 16 bits
+      const timeHiAndVer = parts[2];// 16 bits: high 12 bits timestamp, low 4? actually top nibble is version
+      const clkSeqAndVar = parts[3];// 16 bits: top bits include variant
+      const node = parts[4];        // 48 bits
+
+      // Version is high nibble of timeHiAndVer
+      const version = parseInt(timeHiAndVer[0], 16);
+      if (version !== 0x7) errors.push(`UUID version is ${version} (expected 7).`);
+
+      // Variant: top two bits of the 9th byte (first byte of parts[3]) should be 10xxxxxx (RFC 4122)
+      const firstVarByte = parseInt(clkSeqAndVar.slice(0, 2), 16);
+      const variantTop2 = (firstVarByte & 0b11000000) >>> 6;
+      // RFC 4122 variant = binary 10
+      const isRfc4122 = (variantTop2 === 0b10);
+      if (!isRfc4122) errors.push("UUID variant is not RFC 4122 (expected top bits '10').");
+
+      // UUIDv7 timestamp is 48-bit unix epoch milliseconds:
+      // - timeLow (32 bits) + timeMid (16 bits) => total 48 bits
+      const tsHex = timeLow + timeMid; // 12 hex chars = 48 bits
+      const timestampMsBig = hexToBigInt(tsHex);
+      const timestampMs = Number(timestampMsBig); // safe for 48 bits (<= 2^48-1 ~ 2.8e14) fits in JS integer precisely? Not always.
+      // JS can exactly represent integers up to 2^53-1, so 48-bit is safe.
+      const dateISO = fmtDate(timestampMs);
+
+      // Extra fields (helpful to inspect):
+      // timeHiAndVer: [version (4 bits)] + rand_a_hi? (12 bits)
+      const randA12 = parseInt(timeHiAndVer.slice(1), 16); // remaining 3 hex chars = 12 bits
+      // clkSeqAndVar: [variant + rand_b_hi]
+      const variantNibble = (firstVarByte & 0xF0) >>> 4;
+      const randBHex = clkSeqAndVar + node; // remaining 16 + 48 = 64 bits, but includes variant bits in the high byte
+      // For display, we can show raw and also show the "random tail" as 74-ish bits; exact split varies by spec details.
+      // We'll present the commonly inspected pieces:
+      // - rand_a (12 bits)
+      // - rand_rest (62 bits) approximated as (lower 6 bits of firstVarByte + rest)
+      const randRestHex = (
+        padHex(firstVarByte & 0b00111111, 2) + // lower 6 bits of first variant byte (padded for readability)
+        clkSeqAndVar.slice(2) + node
+      ).toLowerCase();
+      // Note: above is not a strict bit-accurate 62-bit hex rendering (because 6 bits don't align to hex). It's an inspection aid.
+
+      const ok = errors.length === 0;
+
+      return {
+        ok,
+        errors,
+        fields: {
+          normalized: u,
+          version,
+          variant: isRfc4122 ? "RFC 4122 (10xx)" : "Non-RFC 4122",
+          timestamp: {
+            hex48: tsHex,
+            ms: timestampMsBig.toString(),
+            asDate: dateISO
+          },
+          rawParts: { timeLow, timeMid, timeHiAndVer, clkSeqAndVar, node },
+          randA12bits_hex: padHex(randA12, 3),
+          randRest_inspection: randRestHex
+        }
+      };
+    }
+
+    // --- UI wiring ---
+    const uuidInput = document.getElementById("uuidInput");
+    const decodeBtn = document.getElementById("decodeBtn");
+    const clearBtn = document.getElementById("clearBtn");
+    const sampleBtn = document.getElementById("sampleBtn");
+    const copyBtn = document.getElementById("copyBtn");
+
+    function render() {
+      const val = uuidInput.value;
+      const d = decodeUUID7(val);
+
+      if (!val.trim()) {
+        setStatus(`<div class="small">Paste a UUIDv7 above.</div>`);
+        hideResult();
+        return;
+      }
+
+      if (!d.ok) {
+        setStatus(`
+          <div class="bad"><b>Invalid / not UUIDv7</b></div>
+          <ul>${d.errors.map(e => `<li>${e}</li>`).join("")}</ul>
+        `);
+      } else {
+        setStatus(`<div class="ok"><b>Valid UUIDv7 (RFC 4122 variant)</b></div>`);
+      }
+
+      if (d.fields) {
+        const f = d.fields;
+        showResult(`
+          <div><b>Decoded fields</b></div>
+          <table>
+            <tr><th>UUID</th><td class="mono">${f.normalized}</td></tr>
+            <tr><th>Version</th><td>${f.version}</td></tr>
+            <tr><th>Variant</th><td>${f.variant}</td></tr>
+            <tr><th>Timestamp (48-bit)</th><td class="mono">${f.timestamp.hex48}</td></tr>
+            <tr><th>Timestamp (ms)</th><td class="mono">${f.timestamp.ms}</td></tr>
+            <tr><th>Timestamp (as date)</th><td class="mono">${f.timestamp.asDate}</td></tr>
+
+            <tr><th>time_low</th><td class="mono">${f.rawParts.timeLow}</td></tr>
+            <tr><th>time_mid</th><td class="mono">${f.rawParts.timeMid}</td></tr>
+            <tr><th>time_hi_and_version</th><td class="mono">${f.rawParts.timeHiAndVer}</td></tr>
+            <tr><th>clock_seq_and_variant</th><td class="mono">${f.rawParts.clkSeqAndVar}</td></tr>
+            <tr><th>node</th><td class="mono">${f.rawParts.node}</td></tr>
+
+            <tr><th>rand_a (12 bits)</th><td class="mono">0x${f.randA12bits_hex}</td></tr>
+            <tr>
+              <th>Random tail (inspection)</th>
+              <td class="mono">${f.randRest_inspection}<div class="hint">Note: shown for inspection; 6-bit alignment isn’t hex-clean.</div></td>
+            </tr>
+          </table>
+        `);
+      } else {
+        hideResult();
+      }
+    }
+
+    decodeBtn.addEventListener("click", render);
+    uuidInput.addEventListener("input", () => {
+      // live validate lightly, but don't spam heavy UI; still fine.
+      render();
+    });
+
+    clearBtn.addEventListener("click", () => {
+      uuidInput.value = "";
+      render();
+      uuidInput.focus();
+    });
+
+    sampleBtn.addEventListener("click", () => {
+      // Create a sample UUIDv7 (not crypto-strong) purely for demo display.
+      // timestamp (48b) = now ms
+      const now = BigInt(Date.now());
+      const tsHex = now.toString(16).padStart(12, "0").slice(-12);
+
+      // rand_a 12 bits
+      const randA = Math.floor(Math.random() * 0x1000); // 12 bits
+      const timeHiAndVer = "7" + randA.toString(16).padStart(3, "0");
+
+      // variant byte: 10xxxxxx
+      const r0 = Math.floor(Math.random() * 256);
+      const varByte = (r0 & 0b00111111) | 0b10000000;
+      const rest14 = Math.floor(Math.random() * 0x10000).toString(16).padStart(4, "0").slice(0, 2); // remaining of parts[3]
+      const part3 = varByte.toString(16).padStart(2, "0") + rest14;
+
+      // node 48 bits
+      let node = "";
+      for (let i = 0; i < 12; i++) node += Math.floor(Math.random() * 16).toString(16);
+
+      const uuid = `${tsHex.slice(0,8)}-${tsHex.slice(8,12)}-${timeHiAndVer}-${part3}-${node}`;
+      uuidInput.value = uuid;
+      render();
+    });
+
+    copyBtn.addEventListener("click", async () => {
+      const status = document.getElementById("status").innerText.trim();
+      const result = document.getElementById("result").innerText.trim();
+      const text = [status, result].filter(Boolean).join("\n\n");
+      try {
+        await navigator.clipboard.writeText(text);
+        setStatus(`<div class="ok"><b>Copied!</b></div><div class="small">Result copied to clipboard.</div>`);
+      } catch {
+        setStatus(`<div class="bad"><b>Copy failed</b></div><div class="small">Your browser may block clipboard access. Select the text and copy manually.</div>`);
+      }
+    });
+
+    // Initial state
+    render();
+  </script>
+</body>
+</html>
+
